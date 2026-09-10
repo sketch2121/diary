@@ -1,6 +1,6 @@
-# sol-diary.html → sol-diary-pwa/index.html (PWA 헤더·SW 등록 삽입) + 아이콘 생성
-import re, os
-from PIL import Image, ImageDraw, ImageFont
+# sol-diary.html → sol-diary-pwa/index.html (PWA 헤더·SW 등록 삽입) + 아이콘 생성 (icon.svg → Edge 렌더 → PNG)
+# 실행 예: "C:\Users\solim\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" build_pwa.py
+import os, subprocess, tempfile, pathlib
 here = os.path.dirname(os.path.abspath(__file__))
 src = os.path.join(here, "..", "sol-diary.html")
 html = open(src, encoding="utf-8").read()
@@ -22,21 +22,35 @@ if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch
 '''
 out = "<!doctype html>\n<html lang=\"ko\">\n<head>\n" + head + html.replace("</style>", "</style>\n</head>\n<body>", 1) + sw + "\n</body>\n</html>\n"
 open(os.path.join(here, "index.html"), "w", encoding="utf-8").write(out)
+print("built index.html")
 
-# 아이콘: 리넨 바탕 + 잉크색 원 + 손글씨 S
-def icon(size):
-    im = Image.new("RGB", (size, size), "#F2F1EC")
-    d = ImageDraw.Draw(im)
-    m = int(size*0.12)
-    d.rounded_rectangle([m, m, size-m, size-m], radius=int(size*0.2), fill="#3E4A86")
-    font = None
-    for f in ["C:/Windows/Fonts/Gabriola.ttf", "C:/Windows/Fonts/segoesc.ttf", "C:/Windows/Fonts/arial.ttf"]:
-        if os.path.exists(f):
-            font = ImageFont.truetype(f, int(size*0.72)); break
-    txt = "S"
-    bb = d.textbbox((0,0), txt, font=font)
-    w, h = bb[2]-bb[0], bb[3]-bb[1]
-    d.text(((size-w)/2-bb[0], (size-h)/2-bb[1]-size*0.03), txt, font=font, fill="#F2F1EC")
-    im.save(os.path.join(here, f"icon-{size}.png"))
-icon(192); icon(512)
-print("built index.html + icons")
+# 아이콘: icon.svg(파스텔 스마일 얼굴) → Edge headless로 1024px 렌더 → PIL로 512/192 축소
+# 디자인을 바꾸려면 icon.svg만 수정하고 다시 빌드. Edge가 없으면 기존 PNG를 그대로 둠.
+def make_icons():
+    svg_path = os.path.join(here, "icon.svg")
+    if not os.path.exists(svg_path):
+        print("icon.svg 없음 → 아이콘 생성 건너뜀"); return
+    edge = next((p for p in [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+    ] if os.path.exists(p)), None)
+    if not edge:
+        print("Edge 없음 → 아이콘 생성 건너뜀 (기존 PNG 유지)"); return
+    svg = open(svg_path, encoding="utf-8").read()
+    tmp = tempfile.mkdtemp(prefix="soldiary-icon-")
+    page = os.path.join(tmp, "icon.html")
+    open(page, "w", encoding="utf-8").write(
+        '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#fff}svg{display:block;width:1024px;height:1024px}</style>' + svg)
+    png = os.path.join(tmp, "icon-1024.png")
+    subprocess.run([edge, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                    "--force-device-scale-factor=1", "--user-data-dir=" + os.path.join(tmp, "profile"),
+                    "--window-size=1024,1024", "--screenshot=" + png, pathlib.Path(page).as_uri()],
+                   check=True, timeout=90, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    from PIL import Image
+    im = Image.open(png).convert("RGB")
+    for size in (512, 192):
+        im.resize((size, size), Image.LANCZOS).save(os.path.join(here, f"icon-{size}.png"), optimize=True)
+    print("icons rendered from icon.svg → icon-512.png, icon-192.png")
+
+make_icons()

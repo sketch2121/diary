@@ -1,5 +1,15 @@
 # Sol's Diary 클라우드 연동 설정 (한 번만)
 
+## 현재 상태 (2026-09-10 확인)
+| 항목 | 상태 |
+|---|---|
+| Firebase 프로젝트 `sol-s-183c3` + 웹 앱 등록, config를 HTML에 입력 | 완료 |
+| Firestore 데이터베이스 생성 | 완료 (비로그인 접근 시 권한 거부 응답 확인) |
+| Firestore 규칙이 firestore.rules와 동일한지 | 미확인 (콘솔에서 눈으로 확인 필요) |
+| Authentication → 이메일/비밀번호 사용 설정 | 미확인 (콘솔에서 확인 필요) |
+| Authentication → 승인된 도메인에 `sketch2121.github.io` 추가 | **미완료** (localhost, firebaseapp.com, web.app만 등록됨) |
+| GitHub Pages 배포 https://sketch2121.github.io/diary/ | 완료 (배포본 = 로컬 빌드 동일, sw soldiary-v3) |
+
 ## 1. Firebase 프로젝트 만들기 (개인 구글 계정)
 1. https://console.firebase.google.com → "프로젝트 추가" → 이름 `sol-diary` → Google 애널리틱스는 꺼도 됨 → 만들기
 2. 왼쪽 **빌드 → Authentication** → 시작하기 → 로그인 방법에서 **이메일/비밀번호** 사용 설정 → 저장
@@ -22,6 +32,9 @@ service cloud.firestore {
 
 ## 2. Claude가 하는 일
 - sol-diary.html 상단 FIREBASE_CONFIG에 값 입력 → build_pwa.py 실행 → sw.js 버전 올림
+- 앱 아이콘은 `icon.svg`(파스텔 스마일 얼굴, 2026-09-10 교체)가 원본. build_pwa.py가 Edge headless로 렌더해 icon-512/192.png를 만든다. 디자인을 바꾸려면 icon.svg만 수정 후 다시 빌드.
+- 빌드 실행: `& "C:\Users\solim\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" build_pwa.py` (PATH에 python 없음)
+- 아이콘·sw.js를 바꾼 뒤에는 GitHub 저장소 `diary`에 icon-192.png, icon-512.png, sw.js를 다시 올려야 반영된다. iPhone 홈 화면 아이콘은 앱을 지우고 다시 "홈 화면에 추가"해야 새 아이콘으로 바뀐다.
 
 ## 3. GitHub Pages 배포 (sketch2121 계정, Sol's Meal과 동일 방식)
 1. GitHub에서 새 공개 저장소 `diary` 생성
