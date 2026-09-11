@@ -35,6 +35,8 @@ service cloud.firestore {
 - 앱 아이콘은 `icon.svg`(파스텔 스마일 얼굴, 2026-09-10 교체)가 원본. build_pwa.py가 Edge headless로 렌더해 icon-512/192.png를 만든다. 디자인을 바꾸려면 icon.svg만 수정 후 다시 빌드.
 - 빌드 실행: `& "C:\Users\solim\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" build_pwa.py` (PATH에 python 없음)
 - 아이콘·sw.js를 바꾼 뒤에는 GitHub 저장소 `diary`에 icon-192.png, icon-512.png, sw.js를 다시 올려야 반영된다. iPhone 홈 화면 아이콘은 앱을 지우고 다시 "홈 화면에 추가"해야 새 아이콘으로 바뀐다.
+- **2026-09-11 v2: 하루에 여러 기록.** 기록마다 고유 id를 갖는다. 예전 기록은 id = 날짜(`2026-09-10`) 그대로, 새 기록은 `2026-09-11_<시각36진수+난수>`. 앱을 처음 열 때 IndexedDB가 v1(`entries`, 키=date) → v2(`recs`, 키=id, date 인덱스)로 자동 변환되며 기록은 그대로 옮겨진다. 클라우드 문서(`users/{uid}/entries/{id}`)도 예전 날짜 id 문서를 그대로 읽고, 새 문서에는 `date` 필드를 넣는다. 백업 파일은 v2(id 포함)로 내보내고 v1 파일도 가져올 수 있다. 서비스워커 캐시 soldiary-v5. 업로드할 파일: index.html, sw.js (아이콘은 이미 올렸다면 생략).
+- 한 기기만 새 버전이고 다른 기기가 예전 버전이면, 예전 버전은 새 형식 id 기록의 날짜를 읽지 못해 목록에 이상하게 보일 수 있다. 두 기기 모두 앱을 두 번 열어 새 버전으로 갱신하면 된다.
 
 ## 3. GitHub Pages 배포 (sketch2121 계정, Sol's Meal과 동일 방식)
 1. GitHub에서 새 공개 저장소 `diary` 생성

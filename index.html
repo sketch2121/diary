@@ -92,12 +92,16 @@
   .cell.today .n{font-weight:700; text-decoration:underline; text-underline-offset:2px}
   .cell.sel{border-color:var(--accent)}
   .cell.future{opacity:.45}
+  .cell .cnt{position:absolute; top:3px; right:4px; min-width:15px; height:15px; padding:0 4px; border-radius:99px; background:var(--accent); color:#fff; font-size:.66rem; font-weight:700; line-height:15px; text-align:center; z-index:2}
   .cell:active{transform:scale(.96)}
 
   .daypanel{margin-top:14px}
-  .daypanel .dhead{display:flex; align-items:baseline; gap:8px; padding:0 4px 8px}
-  .daypanel .dhead .d{font-size:1.7rem; line-height:1}
-  .daypanel .dhead .rel{color:var(--muted); font-size:.85rem}
+  .dhead{display:flex; align-items:baseline; gap:8px; padding:0 4px 8px}
+  .dhead .d{font-size:1.7rem; line-height:1}
+  .dhead .rel{color:var(--muted); font-size:.85rem}
+  .entries{display:flex; flex-direction:column; gap:10px}
+  .more{display:block; width:100%; margin-top:10px; padding:10px; border-radius:14px; border:2px dashed var(--line); color:var(--muted); font-weight:700; text-align:center}
+  .more:active{border-color:var(--accent); color:var(--accent-deep)}
   .entry{background:var(--card); border-radius:16px; box-shadow:var(--shadow); overflow:hidden}
   .entry .photo{display:block; width:100%; max-height:360px; object-fit:cover; background:var(--line); cursor:zoom-in}
   .entry .body{padding:12px 15px 13px}
@@ -113,10 +117,9 @@
   .empty .big{font-size:2rem; margin-bottom:6px}
   .empty button{margin-top:12px; background:var(--accent); color:#fff; font-weight:700; padding:9px 22px; border-radius:99px}
 
-  .feed{display:flex; flex-direction:column; gap:14px; margin-top:12px}
-  .feed .entry .date{font-size:1.5rem; line-height:1; color:var(--ink)}
-  .feed .entry .date small{font-size:.85rem; color:var(--muted); font-family:"Malgun Gothic","맑은 고딕","Apple SD Gothic Neo",Arial,sans-serif; margin-left:6px}
-  .feed .entry{cursor:pointer}
+  .feed{display:flex; flex-direction:column; gap:18px; margin-top:12px}
+  .feed .dblock{cursor:pointer}
+  .entry .time .mod{margin-left:2px}
 
   .fab{position:fixed; left:50%; transform:translateX(-50%); bottom:22px; z-index:20;
     background:var(--accent); color:#fff; font-weight:700; font-size:1.05rem;
@@ -357,7 +360,7 @@ const state = {
   key:null,            // CryptoKey (메모리에만)
   month:new Date(),    // 보는 달
   sel:todayStr(),      // 선택한 날
-  cache:new Map(),     // date → 복호화된 entry
+  cache:new Map(),     // id → 복호화된 entry (+id, date, created). 하루에 여러 개 가능
   loadedMonths:new Set(),
   view:"cal",
   lockMode:null, pwTemp:null, pendingImport:null, pendingCloudAuth:null, wipeArmed:false,
@@ -367,12 +370,24 @@ const state = {
 };
 
 /* ── IndexedDB ─────────────────────────── */
+// v1: entries(keyPath date, 하루 1개) → v2: recs(keyPath id, date 인덱스, 하루 여러 개)
+// 기존 기록은 id = date 그대로 옮기므로 이 기기와 클라우드(users/{uid}/entries/{date})의 기록이 그대로 유지된다.
 const dbp = new Promise((res,rej)=>{
-  const r = indexedDB.open("soldiary", 1);
+  const r = indexedDB.open("soldiary", 2);
   r.onupgradeneeded = e => {
-    const db = e.target.result;
-    db.createObjectStore("entries", {keyPath:"date"});
-    db.createObjectStore("meta", {keyPath:"k"});
+    const db = e.target.result, t = e.target.transaction;
+    if(!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", {keyPath:"k"});
+    if(!db.objectStoreNames.contains("recs")){
+      const recs = db.createObjectStore("recs", {keyPath:"id"});
+      recs.createIndex("date", "date", {unique:false});
+      if(db.objectStoreNames.contains("entries")){
+        const old = t.objectStore("entries");
+        old.getAll().onsuccess = ev => {
+          for(const x of ev.target.result) recs.put({id:x.date, date:x.date, iv:x.iv, ct:x.ct, ts:x.ts||0});
+          old.clear();
+        };
+      }
+    }
   };
   r.onsuccess = e => res(e.target.result);
   r.onerror = () => rej(r.error);
@@ -390,12 +405,17 @@ async function tx(store, mode, fn){
 const getMeta = k => tx("meta","readonly", s=>s.get(k));
 const setMeta = v => tx("meta","readwrite", s=>s.put(v));
 const delMeta = k => tx("meta","readwrite", s=>s.delete(k));
-const getRec = d => tx("entries","readonly", s=>s.get(d));
-const putRec = v => tx("entries","readwrite", s=>s.put(v));
-const delRec = d => tx("entries","readwrite", s=>s.delete(d));
-const allRecs = () => tx("entries","readonly", s=>s.getAll());
-const monthRecs = (y,m) => tx("entries","readonly", s=>s.getAll(IDBKeyRange.bound(`${y}-${pad(m)}-00`, `${y}-${pad(m)}-99`)));
-const clearAll = async () => { await tx("entries","readwrite", s=>s.clear()); await tx("meta","readwrite", s=>s.clear()); };
+const getRec = id => tx("recs","readonly", s=>s.get(id));
+const putRec = v => tx("recs","readwrite", s=>s.put(v));
+const delRec = id => tx("recs","readwrite", s=>s.delete(id));
+const allRecs = () => tx("recs","readonly", s=>s.getAll());
+const monthRecs = (y,m) => tx("recs","readonly", s=>s.index("date").getAll(IDBKeyRange.bound(`${y}-${pad(m)}-01`, `${y}-${pad(m)}-31`)));
+const clearAll = async () => {
+  await tx("recs","readwrite", s=>s.clear()); await tx("meta","readwrite", s=>s.clear());
+  const db = await dbp; if(db.objectStoreNames.contains("entries")) await tx("entries","readwrite", s=>s.clear());
+};
+// 새 기록 id: 날짜 + 시각(36진수) + 난수. 앞 10자가 항상 날짜라서 id만 봐도 어느 날인지 안다
+const newId = ds => `${ds}_${Date.now().toString(36)}${Math.random().toString(36).slice(2,6)}`;
 
 /* ── 암호화 (PBKDF2 → AES-GCM 256) ─────── */
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -472,7 +492,7 @@ async function onPwGo(){
       try{
         const remote = await cloudGetAuth();
         if(remote){ const k2 = await tryKey(val, remote); if(k2){
-          await tx("entries","readwrite", s=>s.clear()); await delMeta("dirty"); await delMeta("lastSync");
+          await tx("recs","readwrite", s=>s.clear()); await delMeta("dirty"); await delMeta("lastSync");
           await setMeta({k:"auth", ...remote}); key = k2; toast("다른 기기에서 바꾼 비밀번호로 열었어요. 클라우드에서 다시 받는 중…");
         } }
       }catch(e){}
@@ -530,8 +550,8 @@ async function reencryptAll(fromKey, toKey){
   for(const r of recs){
     const obj = await decryptObj(fromKey, r);
     const e = await encryptObj(toKey, obj);
-    await putRec({date:r.date, iv:e.iv, ct:e.ct, ts:r.ts});
-    dirty.add(r.date);
+    await putRec({id:r.id, date:r.date, iv:e.iv, ct:e.ct, ts:r.ts});
+    dirty.add(r.id);
   }
   await addDirty([...dirty]);
 }
@@ -550,26 +570,28 @@ async function loadMonth(y, m){
   if(state.loadedMonths.has(k)) return;
   const recs = await monthRecs(y, m);
   for(const r of recs){
-    try{ state.cache.set(r.date, await decryptObj(state.key, r)); }
-    catch(e){ console.warn("decrypt fail", r.date, e); }
+    try{ const o = await decryptObj(state.key, r); state.cache.set(r.id, {...o, id:r.id, date:r.date, created:o.created||o.ts||r.ts||0}); }
+    catch(e){ console.warn("decrypt fail", r.id, e); }
   }
   state.loadedMonths.add(k);
 }
-async function saveEntry(date, obj){
+async function saveEntry(id, date, obj){
   const e = await encryptObj(state.key, obj);
-  await putRec({date, iv:e.iv, ct:e.ct, ts:obj.ts});
-  state.cache.set(date, obj);
-  await addDirty([date]); syncNow();
+  await putRec({id, date, iv:e.iv, ct:e.ct, ts:obj.ts});
+  state.cache.set(id, {...obj, id, date});
+  await addDirty([id]); syncNow();
 }
-async function removeEntry(date){
-  await delRec(date); state.cache.delete(date);
-  await setMeta({k:"tomb:"+date, ts:Date.now()});
-  await addDirty([date]); syncNow();
+async function removeEntry(id){
+  await delRec(id); state.cache.delete(id);
+  await setMeta({k:"tomb:"+id, ts:Date.now()});
+  await addDirty([id]); syncNow();
 }
-async function addDirty(dates){
-  const d = (await getMeta("dirty")) || {k:"dirty", dates:[]};
-  const set = new Set(d.dates); dates.forEach(x=>set.add(x));
-  await setMeta({k:"dirty", dates:[...set]});
+// 아직 클라우드에 안 올라간 기록 id 목록 (예전 버전은 dates 필드에 날짜를 넣었는데, 그때는 id = date라 그대로 쓰면 된다)
+async function dirtyIds(){ const d = await getMeta("dirty"); return d ? (d.ids || d.dates || []) : []; }
+async function setDirty(ids){ await setMeta({k:"dirty", ids}); }
+async function addDirty(ids){
+  const set = new Set(await dirtyIds()); ids.forEach(x=>set.add(x));
+  await setDirty([...set]);
 }
 
 /* ── 렌더 ──────────────────────────────── */
@@ -580,19 +602,27 @@ async function render(){
   renderStats(y, m);
   if(state.view === "cal"){ renderGrid(y, m); renderDay(); }
   else renderFeed(y, m);
-  $("fab").textContent = state.cache.has(state.sel) ? "✎ 일기 고치기" : "✎ 일기 쓰기";
+  $("fab").textContent = dayEntries(state.sel).length ? "✎ 하나 더 쓰기" : "✎ 일기 쓰기";
   renderCloudBtn();
 }
+const byCreated = (a,b) => (a.created||0) - (b.created||0);
+function dayEntries(ds){ return [...state.cache.values()].filter(e=>e.date===ds).sort(byCreated); }   // 그 날의 기록들, 쓴 순서
 function monthEntries(y, m){
   const p = `${y}-${pad(m)}-`;
-  return [...state.cache.entries()].filter(([d])=>d.startsWith(p)).sort((a,b)=>a[0]<b[0]?1:-1);
+  return [...state.cache.values()].filter(e=>e.date.startsWith(p));
+}
+function monthDays(y, m){   // [[date, entries...]] 날짜 내림차순, 하루 안에서는 쓴 순서
+  const map = new Map();
+  for(const e of monthEntries(y, m)){ if(!map.has(e.date)) map.set(e.date, []); map.get(e.date).push(e); }
+  return [...map.entries()].sort((a,b)=>a[0]<b[0]?1:-1).map(([d,list])=>[d, list.sort(byCreated)]);
 }
 function renderStats(y, m){
   const list = monthEntries(y, m);
-  const cnt = {}; list.forEach(([,e])=>{ if(e.mood) cnt[e.mood]=(cnt[e.mood]||0)+1; });
+  const days = new Set(list.map(e=>e.date)).size;
+  const cnt = {}; list.forEach(e=>{ if(e.mood) cnt[e.mood]=(cnt[e.mood]||0)+1; });
   const chips = MOODS.filter(([e])=>cnt[e]).map(([e,t])=>`<span class="chip">${e}<b>${cnt[e]}</b></span>`).join("");
   $("stats").innerHTML = list.length
-    ? `<span class="chip"><span>✎</span><span><b>${list.length}</b>일 기록</span></span>${chips}`
+    ? `<span class="chip"><span>✎</span><span><b>${days}</b>일 · <b>${list.length}</b>개</span></span>${chips}`
     : `<span>이번 달엔 아직 일기가 없어요</span>`;
 }
 function renderGrid(y, m){
@@ -603,12 +633,14 @@ function renderGrid(y, m){
   for(let i=0;i<first;i++) h += `<div class="cell blank"></div>`;
   for(let d=1; d<=days; d++){
     const ds = `${y}-${pad(m)}-${pad(d)}`;
-    const e = state.cache.get(ds);
+    const list = dayEntries(ds), latest = [...list].reverse();
+    const ph = latest.find(x=>x.thumb), em = latest.find(x=>x.mood);   // 사진·기분은 그 날 가장 최근 것으로 대표
     const wd = (first + d - 1) % 7;
-    const cls = ["cell", wd===0?"sun":"", wd===6?"sat":"", ds===today?"today":"", ds===state.sel?"sel":"", ds>today?"future":"", e&&e.thumb?"photo":""].filter(Boolean).join(" ");
-    const style = e && e.thumb ? ` style="background-image:url(${e.thumb})"` : "";
-    const inner = e ? (e.mood ? `<span class="mood">${e.mood}</span>` : `<span class="dot"></span>`) : "";
-    h += `<button class="${cls}" data-d="${ds}"${style}><span class="n">${d}</span>${inner}</button>`;
+    const cls = ["cell", wd===0?"sun":"", wd===6?"sat":"", ds===today?"today":"", ds===state.sel?"sel":"", ds>today?"future":"", ph?"photo":""].filter(Boolean).join(" ");
+    const style = ph ? ` style="background-image:url(${ph.thumb})"` : "";
+    const badge = list.length > 1 ? `<span class="cnt">${list.length}</span>` : "";
+    const inner = list.length ? (em ? `<span class="mood">${em.mood}</span>` : `<span class="dot"></span>`) : "";
+    h += `<button class="${cls}" data-d="${ds}"${style}><span class="n">${d}</span>${badge}${inner}</button>`;
   }
   $("grid").innerHTML = h;
 }
@@ -620,38 +652,41 @@ function relLabel(ds){
   return "";
 }
 function dateTitle(ds){ const d = parse(ds); return `${d.getMonth()+1}월 ${d.getDate()}일 ${WD[d.getDay()]}요일`; }
-function entryHTML(ds, e, opts={}){
-  const t = new Date(e.ts);
+function entryHTML(e){
+  const t = new Date(e.created || e.ts);
+  const edited = e.created && e.ts && e.ts - e.created > 60000 ? `<span class="mod">· 수정됨</span>` : "";
   const mood = e.mood ? `<span class="moodchip"><span class="e">${e.mood}</span>${MOODS.find(x=>x[0]===e.mood)?.[1]||""}</span>` : "";
-  const head = opts.feed ? `<div class="row1"><span class="date hand">${dateTitle(ds)}<small>${relLabel(ds)}</small></span></div>` : "";
-  return `<article class="entry" data-d="${ds}">
-    ${e.photo ? `<img class="photo" src="${e.photo}" alt="${ds} 사진" data-zoom="1">` : ""}
-    <div class="body">${head}
-      <div class="row1">${mood}<span class="time">${pad(t.getHours())}:${pad(t.getMinutes())} 기록</span>
-        <span class="act"><button data-edit="${ds}">수정</button></span></div>
+  return `<article class="entry" data-id="${e.id}">
+    ${e.photo ? `<img class="photo" src="${e.photo}" alt="${e.date} 사진" data-zoom="1">` : ""}
+    <div class="body">
+      <div class="row1">${mood}<span class="time">${pad(t.getHours())}:${pad(t.getMinutes())} 기록${edited}</span>
+        <span class="act"><button data-edit="${e.id}">수정</button></span></div>
       ${e.text ? `<p class="text">${esc(e.text)}</p>` : ""}
     </div></article>`;
 }
+function dayHeadHTML(ds){ const rel = relLabel(ds); return `<div class="dhead"><span class="d hand">${dateTitle(ds)}</span>${rel?`<span class="rel">${rel}</span>`:""}</div>`; }
 function renderDay(){
-  const ds = state.sel, e = state.cache.get(ds);
-  const rel = relLabel(ds);
-  let h = `<div class="dhead"><span class="d hand">${dateTitle(ds)}</span>${rel?`<span class="rel">${rel}</span>`:""}</div>`;
-  h += e ? entryHTML(ds, e) : `<div class="empty"><div class="big">📖</div>${ds>todayStr()?"아직 오지 않은 날이에요":"이 날의 일기가 아직 없어요"}<br><button data-edit="${ds}">일기 쓰기</button></div>`;
+  const ds = state.sel, list = dayEntries(ds);
+  let h = dayHeadHTML(ds);
+  if(list.length) h += `<div class="entries">${list.map(entryHTML).join("")}</div><button class="more" data-new="${ds}">＋ 이 날 일기 하나 더 쓰기</button>`;
+  else h += `<div class="empty"><div class="big">📖</div>${ds>todayStr()?"아직 오지 않은 날이에요":"이 날의 일기가 아직 없어요"}<br><button data-new="${ds}">일기 쓰기</button></div>`;
   $("daypanel").innerHTML = h;
 }
 function renderFeed(y, m){
-  const list = monthEntries(y, m);
-  $("feed").innerHTML = list.length ? list.map(([d,e])=>entryHTML(d, e, {feed:true})).join("")
+  const days = monthDays(y, m);
+  $("feed").innerHTML = days.length
+    ? days.map(([d,list])=>`<div class="dblock" data-d="${d}">${dayHeadHTML(d)}<div class="entries">${list.map(entryHTML).join("")}</div></div>`).join("")
     : `<div class="empty"><div class="big">📖</div>이번 달엔 아직 일기가 없어요</div>`;
 }
 const esc = s => s.replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 /* ── 에디터 ─────────────────────────────── */
-function openEditor(ds){
-  const e = state.cache.get(ds);
-  state.draft = { date:ds, photo:e?.photo||null, thumb:e?.thumb||null, mood:e?.mood||null, text:e?.text||"" };
+function openEditor(ds, id){   // id 있으면 그 기록 수정, 없으면 ds 날짜에 새 기록
+  const e = id ? state.cache.get(id) : null;
+  const n = dayEntries(ds).length;
+  state.draft = { id:e?e.id:null, date:ds, created:e?.created||null, photo:e?.photo||null, thumb:e?.thumb||null, mood:e?.mood||null, text:e?.text||"" };
   $("edTitle").textContent = dateTitle(ds);
-  $("edSub").textContent = e ? "고치는 중" : relLabel(ds);
+  $("edSub").textContent = e ? "고치는 중" : (n ? `${n+1}번째 기록` : relLabel(ds));
   $("text").value = state.draft.text;
   $("edDelete").hidden = !e;
   $("photoFile").value = "";
@@ -698,12 +733,13 @@ async function onSave(){
   const d = state.draft; d.text = $("text").value.trim();
   if(!d.photo && !d.mood && !d.text){ toast("사진, 기분, 글 중 하나는 남겨주세요"); return; }
   busy(true, "암호화해서 저장 중…");
-  await saveEntry(d.date, {photo:d.photo, thumb:d.thumb, mood:d.mood, text:d.text, ts:Date.now()});
-  busy(false); closeSheets(); toast("저장했어요 ✎"); state.sel = d.date; await render();
+  const now = Date.now(), id = d.id || newId(d.date);
+  await saveEntry(id, d.date, {photo:d.photo, thumb:d.thumb, mood:d.mood, text:d.text, ts:now, created:d.created||now});
+  busy(false); closeSheets(); toast(d.id ? "고쳤어요 ✎" : "저장했어요 ✎"); state.sel = d.date; await render();
 }
 async function onDelete(){
   if($("edDelete").textContent !== "정말 삭제"){ $("edDelete").textContent = "정말 삭제"; setTimeout(()=>{ $("edDelete").textContent="삭제"; }, 3000); return; }
-  await removeEntry(state.draft.date); $("edDelete").textContent = "삭제";
+  await removeEntry(state.draft.id); $("edDelete").textContent = "삭제";
   closeSheets(); toast("지웠어요"); await render();
 }
 
@@ -724,9 +760,9 @@ function busy(on, msg){ $("busy").hidden = !on; if(msg) $("busy").textContent = 
 async function exportBackup(){
   busy(true, "백업 만드는 중…");
   const auth = await getMeta("auth"); const recs = await allRecs();
-  const out = { app:"sol-diary", v:1, exported:new Date().toISOString(),
+  const out = { app:"sol-diary", v:2, exported:new Date().toISOString(),
     auth:authToB64(auth),
-    entries:recs.map(r=>({date:r.date, ts:r.ts, iv:b64(r.iv), ct:b64(r.ct)})) };
+    entries:recs.map(r=>({id:r.id, date:r.date, ts:r.ts, iv:b64(r.iv), ct:b64(r.ct)})) };
   const name = `sol-diary-backup-${todayStr()}.json`;
   const blob = new Blob([JSON.stringify(out)], {type:"application/json"});
   busy(false);
@@ -750,7 +786,8 @@ async function importBackup(file){
   try{ bk = JSON.parse(await file.text()); if(bk.app !== "sol-diary" || !bk.auth || !Array.isArray(bk.entries)) throw 0; }
   catch(e){ toast("Sol's Diary 백업 파일이 아니에요"); return; }
   bk.auth = authFromB64(bk.auth);
-  bk.entries = bk.entries.map(r=>({date:r.date, ts:r.ts, iv:unb64(r.iv), ct:unb64(r.ct)}));
+  // v1 백업(하루 1개, id 없음)은 id = date 로 읽는다
+  bk.entries = bk.entries.map(r=>({id:r.id||r.date, date:r.date||String(r.id).slice(0,10), ts:r.ts, iv:unb64(r.iv), ct:unb64(r.ct)}));
   busy(true);
   let key = null;
   try{ if(await decryptObj(state.key, bk.auth) === VERIFY) key = state.key; }catch(e){}
@@ -762,13 +799,13 @@ async function importBackup(file){
 async function mergeBackup(bk, bkKey){
   busy(true, "백업 병합 중…");
   let added = 0, kept = 0; const dirty = [];
-  const existing = new Map((await allRecs()).map(r=>[r.date, r.ts||0]));
+  const existing = new Map((await allRecs()).map(r=>[r.id, r.ts||0]));
   for(const r of bk.entries){
-    if(existing.has(r.date) && existing.get(r.date) >= (r.ts||0)){ kept++; continue; }
+    if(existing.has(r.id) && existing.get(r.id) >= (r.ts||0)){ kept++; continue; }
     let obj; try{ obj = await decryptObj(bkKey, r); }catch(e){ continue; }
     const e = await encryptObj(state.key, obj);
-    await putRec({date:r.date, iv:e.iv, ct:e.ct, ts:obj.ts||r.ts||Date.now()});
-    dirty.push(r.date); added++;
+    await putRec({id:r.id, date:r.date, iv:e.iv, ct:e.ct, ts:obj.ts||r.ts||Date.now()});
+    dirty.push(r.id); added++;
   }
   await addDirty(dirty);
   state.pendingImport = null; state.cache.clear(); state.loadedMonths.clear();
@@ -804,7 +841,7 @@ async function syncNow(){
     // 0) 비밀번호(auth) 맞추기
     const localAuth = await getMeta("auth");
     const remoteAuth = await cloudGetAuth();
-    if(!remoteAuth){ await cloudSetAuth(localAuth); await addDirty((await allRecs()).map(r=>r.date)); }
+    if(!remoteAuth){ await cloudSetAuth(localAuth); await addDirty((await allRecs()).map(r=>r.id)); }
     else{
       let same = false; try{ same = (await decryptObj(state.key, remoteAuth)) === VERIFY; }catch(e){}
       if(!same){
@@ -813,38 +850,43 @@ async function syncNow(){
         return;
       }
     }
-    // 1) 올리기 (dirty)
-    const dirty = (await getMeta("dirty")) || {k:"dirty", dates:[]};
+    // 1) 올리기 (dirty). 클라우드 문서 id = 기록 id (예전 기록은 날짜 그대로)
+    let ids = await dirtyIds();
     let up = 0;
-    for(const date of [...dirty.dates]){
-      const rec = await getRec(date);
-      const ref = userCol("entries").doc(date);
-      const localTs = rec ? (rec.ts||0) : ((await getMeta("tomb:"+date))?.ts || 0);
+    const dropDirty = async id => { ids = ids.filter(d=>d!==id); await setDirty(ids); };
+    for(const id of [...ids]){
+      const rec = await getRec(id);
+      const ref = userCol("entries").doc(id);
+      const localTs = rec ? (rec.ts||0) : ((await getMeta("tomb:"+id))?.ts || 0);
       const cur = await ref.get();
-      if(cur.exists && (cur.data().ts||0) > localTs){ dirty.dates = dirty.dates.filter(d=>d!==date); await setMeta(dirty); continue; }
+      if(cur.exists && (cur.data().ts||0) > localTs){ await dropDirty(id); continue; }
       if(rec){
-        await ref.set({iv:b64(rec.iv), ct:b64(rec.ct), ts:rec.ts||0, deleted:false, updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+        await ref.set({date:rec.date, iv:b64(rec.iv), ct:b64(rec.ct), ts:rec.ts||0, deleted:false, updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
       }else{
-        const tomb = await getMeta("tomb:"+date);
-        await ref.set({ts:(tomb&&tomb.ts)||Date.now(), deleted:true, updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+        const tomb = await getMeta("tomb:"+id);
+        await ref.set({date:id.slice(0,10), ts:(tomb&&tomb.ts)||Date.now(), deleted:true, updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
       }
-      dirty.dates = dirty.dates.filter(d=>d!==date); await setMeta(dirty); up++;
+      await dropDirty(id); up++;
     }
-    // 2) 내려받기 (updatedAt > lastSync)
+    // 2) 내려받기 (updatedAt > lastSync). 예전 문서에는 date 필드가 없으므로 id 앞 10자로 날짜를 잡는다
     const ls = (await getMeta("lastSync")) || {k:"lastSync", ms:0};
     const snap = await userCol("entries").where("updatedAt", ">", firebase.firestore.Timestamp.fromMillis(ls.ms)).get();
     let down = 0, maxMs = ls.ms; const touched = new Set();
     for(const doc of snap.docs){
-      const r = doc.data(); const date = doc.id;
+      const r = doc.data(); const id = doc.id; const date = r.date || id.slice(0,10);
       const ua = r.updatedAt ? r.updatedAt.toMillis() : 0; if(ua > maxMs) maxMs = ua;
-      const local = await getRec(date);
-      const localTs = local ? (local.ts||0) : ((await getMeta("tomb:"+date))?.ts || 0);
+      const local = await getRec(id);
+      const localTs = local ? (local.ts||0) : ((await getMeta("tomb:"+id))?.ts || 0);
       if((r.ts||0) <= localTs) continue;               // 이 기기가 더 최신
-      if(r.deleted){ if(local){ await delRec(date); await setMeta({k:"tomb:"+date, ts:r.ts}); touched.add(date); down++; } }
-      else{ await putRec({date, iv:unb64(r.iv), ct:unb64(r.ct), ts:r.ts||0}); touched.add(date); down++; }
+      if(r.deleted){ if(local){ await delRec(id); await setMeta({k:"tomb:"+id, ts:r.ts}); touched.add(date); down++; } }
+      else{ await putRec({id, date, iv:unb64(r.iv), ct:unb64(r.ct), ts:r.ts||0}); touched.add(date); down++; }
     }
     await setMeta({k:"lastSync", ms:maxMs, at:Date.now()});
-    if(touched.size){ touched.forEach(d=>{ state.cache.delete(d); state.loadedMonths.delete(d.slice(0,7)); }); }
+    if(touched.size){
+      const months = new Set([...touched].map(d=>d.slice(0,7)));
+      for(const [id, e] of [...state.cache]) if(months.has(e.date.slice(0,7))) state.cache.delete(id);
+      months.forEach(mo=>state.loadedMonths.delete(mo));
+    }
     state.cloud.lastSync = Date.now();
     if(up || down) toast(`동기화 완료 · 올림 ${up} · 받음 ${down}`);
     if(touched.size) await render();
@@ -860,8 +902,8 @@ async function renderCloudBtn(){
   if(!state.cloud.ready){ b.title = "클라우드 미설정"; return; }
   if(!state.cloud.user){ b.title = "로그인 안 됨"; return; }
   if(state.cloud.syncing){ b.className = "busy"; b.title = "동기화 중"; return; }
-  const dirty = (await getMeta("dirty")) || {dates:[]};
-  if(state.cloud.lastErr || dirty.dates.length){ b.className = "warn"; b.title = "아직 안 올라간 기록 있음"; return; }
+  const dirty = await dirtyIds();
+  if(state.cloud.lastErr || dirty.length){ b.className = "warn"; b.title = "아직 안 올라간 기록 있음"; return; }
   b.className = "ok"; b.title = "동기화됨";
 }
 async function renderCloudLine(){
@@ -873,10 +915,10 @@ async function renderCloudLine(){
   if(!state.cloud.user){ t.textContent = "로그인 안 됨"; s.textContent = "이 기기에만 저장"; return; }
   t.textContent = state.cloud.user.email;
   if(state.cloud.syncing){ line.classList.add("busy"); s.textContent = "동기화 중…"; return; }
-  const dirty = (await getMeta("dirty")) || {dates:[]};
+  const dirty = await dirtyIds();
   const ls = await getMeta("lastSync");
   if(state.cloud.lastErr){ line.classList.add("warn"); s.textContent = "오류: " + state.cloud.lastErr; return; }
-  if(dirty.dates.length){ line.classList.add("warn"); s.textContent = `${dirty.dates.length}개 올리기 대기`; return; }
+  if(dirty.length){ line.classList.add("warn"); s.textContent = `${dirty.length}개 올리기 대기`; return; }
   line.classList.add("ok");
   s.textContent = ls && ls.at ? "마지막 " + new Date(ls.at).toLocaleString("ko-KR", {month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit"}) : "동기화됨";
 }
@@ -948,11 +990,12 @@ $("tabCal").addEventListener("click", ()=>setView("cal"));
 $("tabList").addEventListener("click", ()=>setView("list"));
 function setView(v){ state.view = v; $("tabCal").classList.toggle("on", v==="cal"); $("tabList").classList.toggle("on", v==="list"); $("calView").hidden = v!=="cal"; $("listView").hidden = v!=="list"; render(); }
 $("grid").addEventListener("click", e=>{ const b = e.target.closest("[data-d]"); if(!b) return; state.sel = b.dataset.d; render(); });
-$("fab").addEventListener("click", ()=>openEditor(state.sel));
+$("fab").addEventListener("click", ()=>openEditor(state.sel, null));
 document.addEventListener("click", e=>{
-  const ed = e.target.closest("[data-edit]"); if(ed){ openEditor(ed.dataset.edit); return; }
+  const nw = e.target.closest("[data-new]"); if(nw){ openEditor(nw.dataset.new, null); return; }
+  const ed = e.target.closest("[data-edit]"); if(ed){ const en = state.cache.get(ed.dataset.edit); openEditor(en ? en.date : state.sel, ed.dataset.edit); return; }
   const z = e.target.closest("[data-zoom]"); if(z){ $("viewerImg").src = z.src; $("viewer").hidden = false; return; }
-  const fe = e.target.closest("#feed .entry"); if(fe && !e.target.closest("button")){ state.sel = fe.dataset.d; setView("cal"); }
+  const fe = e.target.closest("#feed .dblock"); if(fe && !e.target.closest("button")){ state.sel = fe.dataset.d; setView("cal"); }
 });
 $("viewer").addEventListener("click", ()=>{ $("viewer").hidden = true; $("viewerImg").src = ""; });
 $("edClose").addEventListener("click", closeSheets);
