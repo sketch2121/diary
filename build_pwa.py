@@ -5,7 +5,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 src = os.path.join(here, "..", "sol-diary.html")
 html = open(src, encoding="utf-8").read()
 head = '''<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F2F1EC" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141419" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
